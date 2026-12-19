@@ -5,3 +5,6 @@ challenge-key.pem
 .terraform.lock.hcl
 kubeconfig
 terraform.tfstate*
+**/.terraform/*
+*.tfstate
+*.tfstate.*

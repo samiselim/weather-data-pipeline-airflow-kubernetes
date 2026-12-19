@@ -1,23 +1,23 @@
 terraform {
   backend "s3" {
     bucket = "challenge-statefile-bucket"
-    key = "challenge-statefile"
+    key    = "challenge-statefile"
     region = "eu-west-1"
   }
 }
 
 resource "helm_release" "cert_manager" {
 
-  name       = "cert-manager"
-  repository = "https://charts.jetstack.io"
-  chart      = "cert-manager"
-  version    = "v1.11.0"
-  namespace  = "cert-manager"
+  name             = "cert-manager"
+  repository       = "https://charts.jetstack.io"
+  chart            = "cert-manager"
+  version          = "v1.11.0"
+  namespace        = "cert-manager"
   create_namespace = true
 
   set {
     name  = "installCRDs"
-    value = "true" 
+    value = "true"
   }
 }
 
@@ -28,7 +28,7 @@ resource "helm_release" "rancher" {
   repository = "https://releases.rancher.com/server-charts/latest"
   chart      = "rancher"
   # version    = "2.8.2" # Specify your desired version
-  namespace  = "cattle-system"
+  namespace        = "cattle-system"
   create_namespace = true
 
   set {
@@ -66,7 +66,7 @@ metadata:
 spec:
   acme:
     server: https://acme-v02.api.letsencrypt.org/directory
-    email: samiselim75@gmail.com
+    email: ${var.acme_email}
     privateKeySecretRef:
       name: letsencrypt-prod
     solvers:
@@ -84,7 +84,7 @@ terraform {
     }
     helm = {
       source  = "hashicorp/helm"
-      version = ">= 2.6.0"
+      version = ">= 2.6.0, < 3.0.0" # 3.x changed the `set` block syntax used below
     }
     kubernetes = {
       source  = "hashicorp/kubernetes"
@@ -111,11 +111,11 @@ provider "kubectl" {
 # kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/master/deploy/local-path-storage.yaml
 
 resource "helm_release" "mongodb" {
-  name       = "mongodb"
-  repository = "oci://registry-1.docker.io/bitnamicharts"
-  chart      = "mongodb"
-  version    = "16.4.12" 
-  namespace  = "mongodb"
+  name             = "mongodb"
+  repository       = "oci://registry-1.docker.io/bitnamicharts"
+  chart            = "mongodb"
+  version          = "16.4.12"
+  namespace        = "mongodb"
   create_namespace = true
 
   set {
@@ -149,7 +149,7 @@ resource "helm_release" "mongodb" {
   set {
     name  = "image.tag"
     value = "7.0.5"
-  }  
+  }
 
   set {
     name  = "global.security.allowInsecureImages"
@@ -189,10 +189,10 @@ resource "helm_release" "airflow" {
     name  = "service.type"
     value = "NodePort"
   }
-set {
-  name  = "persistence.storageClass"
-  value = "local-path"
-}
+  set {
+    name  = "persistence.storageClass"
+    value = "local-path"
+  }
 
   set {
     name  = "service.nodePorts.http"
@@ -274,7 +274,7 @@ set {
     name  = "migrations.enabled"
     value = "true"
   }
-# PostgreSQL persistence fix
+  # PostgreSQL persistence fix
   set {
     name  = "postgresql.primary.persistence.storageClass"
     value = "local-path"
@@ -282,23 +282,23 @@ set {
   set {
     name  = "triggerer.persistence.enabled"
     value = "true"
-  }  
+  }
   set {
     name  = "triggerer.persistence.storageClassName"
     value = "local-path"
   }
-    set {
+  set {
     name  = "workers.persistence.enabled"
     value = "true"
-  }  
+  }
   set {
     name  = "workers.persistence.storageClassName"
     value = "local-path"
   }
-    set {
+  set {
     name  = "redis.persistence.enabled"
     value = "true"
-  }  
+  }
   set {
     name  = "redis.persistence.storageClassName"
     value = "local-path"

@@ -1,121 +1,107 @@
-# Weather Crawler on RKE2 with Airflow & MongoDB
+# Weather Data Pipeline: Airflow on Kubernetes
 
-## Overview
-This project implements a Kubernetes-based weather data collection system using:
+**A scheduled data-collection pipeline that pulls weather readings from three public APIs every 5 minutes and stores them in MongoDB, running on a self-managed Kubernetes (RKE2) cluster whose platform services are deployed with Terraform + Helm.**
 
-- **RKE2 Kubernetes Cluster** (1 master, 1 worker)
-- **Rancher** for cluster management
-- **Apache Airflow** for scheduled execution
-- **MongoDB** for data storage
-- **Python Crawler** that fetches weather data from 3 sources
+[![CI](https://github.com/samiselim/weather-data-pipeline-airflow-kubernetes/actions/workflows/ci.yml/badge.svg)](https://github.com/samiselim/weather-data-pipeline-airflow-kubernetes/actions/workflows/ci.yml)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
----
+```mermaid
+flowchart LR
+    subgraph RKE2["RKE2 cluster (1 server + 1 agent, CentOS 9 VMs)"]
+        direction LR
+        subgraph ns_af[namespace: airflow]
+            sched[Airflow scheduler<br/>DAG weather_k8s_dag<br/>every 5 min] -->|KubernetesPodOperator| pod[weather-crawler pod]
+            pg[(PostgreSQL<br/>Airflow metadata)]
+        end
+        subgraph ns_db[namespace: mongodb]
+            mongo[(MongoDB<br/>weather.data)]
+        end
+        rancher[Rancher<br/>+ cert-manager]
+        lp[local-path<br/>StorageClass]
+    end
 
-## 🏗 Infrastructure Setup
-
-### 1. Provision RKE2 Cluster (Locally on CentOS 9)
-- One VM as **master**, one as **worker**
-- Installed `rke2-server` on master, `rke2-agent` on worker
-- Configured systemd services and token authentication manually
-
-### 2. Install Rancher
-- Used Terraform + Helm to install Rancher on RKE2
-- Used cert-manager and Helm chart to deploy Rancher
-
-### 3. Deploy Core Services Using Terraform and Helm
-- **MongoDB** deployed via Bitnami Helm chart with persistence and insecure auth enabled
-- **Apache Airflow** deployed via official Helm chart
-  - Mounted DAGs using `hostPath`
-  - Custom Docker image for Airflow with KubernetesPodOperator support
-
----
-
-## 🐍 Python Crawler
-
-### Crawler Logic
-- Pulls weather data from:
-  1. https://wttr.in/London?format=3
-  2. https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&current_weather=true
-  3. https://www.weatherapi.com/ (with API key)
-- Stores output in MongoDB under `weather.data`
-
-### Docker Image
-- Built and pushed to Docker Hub as `samiselim/weather-crawler:latest`
-- Requires environment variables:
-  - `MONGO_URL` (e.g. `mongodb://mongodb.mongodb.svc.cluster.local:27017/`)
-  - `WEATHERAPI_KEY`
-
----
-
-## 🌀 Airflow DAG
-
-### DAG Location
-Mounted into `/opt/airflow/dags` using hostPath and visible in UI.
-
-### DAG Definition (`weather_dag.py`)
-- Schedules every 5 minutes (`*/5 * * * *`)
-- Executes a KubernetesPodOperator to launch the crawler image
-
-### DAG Config Snippet
-```python
-from airflow import DAG
-from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
-from datetime import datetime, timedelta
-
-default_args = {
-    'retries': 1,
-    'retry_delay': timedelta(minutes=1),
-}
-
-with DAG('weather_crawler_dag',
-         default_args=default_args,
-         schedule_interval='*/5 * * * *',
-         start_date=datetime(2024, 1, 1),
-         catchup=False) as dag:
-
-    run_crawler = KubernetesPodOperator(
-        namespace='airflow',
-        image='samiselim/weather-crawler:latest',
-        name='weather-crawler-job',
-        task_id='run_weather_crawler',
-        env_vars={
-            'MONGO_URL': 'mongodb://mongodb.mongodb.svc.cluster.local:27017/',
-            'WEATHERAPI_KEY': '<your_key>'
-        },
-        is_delete_operator_pod=True,
-        get_logs=True,
-    )
+    pod -->|GET| apis["wttr.in · Open-Meteo · WeatherAPI"]
+    pod -->|insert_one| mongo
+    sched --- pg
+    tf[Terraform + Helm provider] -->|helm_release| sched
+    tf -->|helm_release| mongo
+    tf -->|helm_release| rancher
+    secret[[K8s Secret<br/>weather-secrets]] -.->|WEATHERAPI_KEY| pod
 ```
 
----
+![Crawler demo: two runs stored in MongoDB](docs/demo.gif)
 
-## ✅ Verification
+## Problem
 
-### Logs
-- View Airflow task logs for crawler output
+Collecting data on a schedule sounds simple until it has to keep running: cron jobs on a VM fail silently, have no retries and no history. This project runs the job the way a data platform would. Airflow schedules and retries it, every run happens in a clean, isolated Kubernetes pod, and the results go to a database.
 
-### MongoDB
-Use `mongosh` to verify data:
+## Architecture
+
+| Component | How it's deployed | Notes |
+|---|---|---|
+| Kubernetes | RKE2 installed manually on two CentOS 9 VMs (server + agent) | Storage via the `local-path` provisioner ([`sc.yaml`](sc.yaml)) |
+| Rancher + cert-manager + Let's Encrypt issuer | Terraform `helm_release` / `kubectl_manifest` ([`main.tf`](main.tf)) | Cluster management UI |
+| MongoDB | Terraform → Bitnami Helm chart, standalone, 1 Gi persistent volume | |
+| Apache Airflow | Terraform → official Helm chart + [`airflow-values.yaml`](airflow-values.yaml) | LocalExecutor, PostgreSQL metadata DB, DAGs mounted from a hostPath |
+| Airflow image | [`Dockerfile`](Dockerfile) | Adds `apache-airflow-providers-cncf-kubernetes` |
+| Crawler | [`weather_crawler.py`](weather_crawler.py), [`crawler.Dockerfile`](crawler.Dockerfile) | Python + requests + pymongo |
+| Schedule | [`weather_dag.py`](weather_dag.py) | `*/5 * * * *`, 1 retry, pod deleted after each run |
+
+## Tech stack
+
+Kubernetes (RKE2) · Rancher · cert-manager · Terraform (Helm, Kubernetes, kubectl providers) · Helm · Apache Airflow 2.7 · KubernetesPodOperator · MongoDB · PostgreSQL · Python · Docker
+
+## How it works
+
+1. Terraform (run on the RKE2 server, using `/etc/rancher/rke2/rke2.yaml`) installs cert-manager, Rancher, MongoDB and Airflow as Helm releases.
+2. Every 5 minutes the Airflow scheduler starts the `weather_k8s_dag`, which launches a fresh `weather-crawler` pod.
+3. The crawler queries **wttr.in**, **Open-Meteo** and **WeatherAPI** (key injected from a Kubernetes Secret). Each source is wrapped in its own try/except with a timeout, so one failing API never loses the whole reading.
+4. One document per run (`timestamp` + the three readings) is inserted into `weather.data`. The pod is then deleted and its logs stay in Airflow.
+
+## Quickstart
+
+**Local demo (verified, Docker only):**
+
 ```bash
-kubectl run -it mongo-client --rm --image=mongodb/mongodb-shell:latest -n mongodb \
-  --command -- mongosh "mongodb://mongodb.mongodb.svc.cluster.local:27017/weather"
-```
-```js
-db.data.find().pretty()
+git clone https://github.com/samiselim/weather-data-pipeline-airflow-kubernetes && cd weather-data-pipeline-airflow-kubernetes
+docker compose up -d mongo
+docker compose run --rm crawler            # optionally: WEATHERAPI_KEY=<key> docker compose run --rm crawler
+docker compose exec mongo mongosh weather --eval 'db.data.find().sort({timestamp:-1}).limit(1)'
+docker compose down -v
 ```
 
-## MongoDB Check
+**On a cluster** (needs RKE2 / any cluster + kubeconfig; untested in this refresh):
+
 ```bash
-kubectl run -it mongo-client --rm --image=mongodb/mongodb-shell:latest -n mongodb \
-  --command -- mongosh "mongodb://mongodb.mongodb.svc.cluster.local:27017/weather"
-```
-```js
-db.data.find().pretty()
-```
-
-## Author
-[@samiselim](https://github.com/samiselim)
+kubectl apply -f sc.yaml
+terraform init && terraform apply -var acme_email=you@example.com   # edit the S3 backend in main.tf first
+kubectl create secret generic weather-secrets -n airflow --from-literal=WEATHERAPI_KEY=<key>
+# copy weather_dag.py to /mnt/airflow-dags on the node (hostPath mounted by airflow-values.yaml)
 ```
 
-Let me know if you want this written into your repo or need a GitHub push setup 🚀
+<!-- TODO(sami): confirm how airflow-values.yaml was passed to the Helm release (main.tf only uses `set` blocks), and the exact steps you used to build/push samiselim/custom-mongodb. -->
 
+## Screenshots (from the running cluster)
+
+| All pods running (k9s) | Airflow DAG | Successful runs | Stored documents |
+|---|---|---|---|
+| ![k9s](images/k9s-cluster-pods.png) | ![DAG](images/airflow-dags.png) | ![runs](images/airflow-dag-runs.png) | ![mongo](images/mongodb-weather-documents.png) |
+
+## Engineering decisions
+
+- **KubernetesPodOperator instead of running code inside Airflow workers:** the crawler has its own image and dependencies, every run starts clean, and Airflow only orchestrates.
+- **Everything platform-level is Terraform-managed Helm releases:** the cluster's services can be rebuilt from one `terraform apply` instead of a list of `helm install` commands.
+- **Fault-isolated sources:** each API call is independent, so a reading is still stored when one provider is down or the key is missing.
+- **Self-managed RKE2 on VMs:** a realistic on-prem / edge setup (no managed control plane), with Rancher for visibility.
+- **Secrets out of the DAG:** the API key lives in a Kubernetes Secret and is mounted as an env var at pod start.
+
+## What I'd improve next
+
+- Turn on MongoDB authentication and move the Airflow/PostgreSQL passwords (currently chart `set` values) into Kubernetes Secrets.
+- Ship DAGs with git-sync instead of a hostPath, so DAG changes deploy without touching the node.
+- Validate and normalise readings into a typed schema (and add a time-series collection / indexes) before storing.
+- Alerting on failed DAG runs (Airflow callbacks → Slack/email).
+
+## License
+
+[MIT](LICENSE)

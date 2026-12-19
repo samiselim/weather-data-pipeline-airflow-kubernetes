@@ -1,0 +1,20 @@
+# Local demo: MongoDB + one crawler run.
+#   docker compose up -d mongo
+#   docker compose run --rm crawler        # repeat to insert more snapshots
+#   docker compose exec mongo mongosh weather --eval 'db.data.find().sort({_id:-1}).limit(1)'
+services:
+  mongo:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+
+  crawler:
+    build:
+      context: .
+      dockerfile: crawler.Dockerfile
+    environment:
+      MONGO_URL: mongodb://mongo:27017/
+      WEATHERAPI_KEY: ${WEATHERAPI_KEY:-} # optional: without it that source is stored as an error message
+    depends_on:
+      - mongo
+    profiles: ["job"]

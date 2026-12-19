@@ -14,7 +14,7 @@ collection = db["data"]
 
 def get_wttr():
     try:
-        res = requests.get("https://wttr.in/London?format=3")
+        res = requests.get("https://wttr.in/London?format=3", timeout=10)
         return {"wttr_in": res.text}
     except Exception as e:
         return {"wttr_in": f"Error: {e}"}
@@ -22,16 +22,18 @@ def get_wttr():
 def get_open_meteo():
     try:
         url = "https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&current_weather=true"
-        res = requests.get(url).json()
+        res = requests.get(url, timeout=10).json()
         return {"open_meteo": res.get("current_weather", {})}
     except Exception as e:
         return {"open_meteo": f"Error: {e}"}
 
 def get_weatherapi():
     try:
-        api_key = os.environ["WEATHERAPI_KEY"]
+        api_key = os.environ.get("WEATHERAPI_KEY")
+        if not api_key:
+            return {"weatherapi": "skipped: WEATHERAPI_KEY not set"}
         url = f"http://api.weatherapi.com/v1/current.json?key={api_key}&q=London"
-        res = requests.get(url).json()
+        res = requests.get(url, timeout=10).json()
         return {"weatherapi": res.get("current", {})}
     except Exception as e:
         return {"weatherapi": f"Error: {e}"}

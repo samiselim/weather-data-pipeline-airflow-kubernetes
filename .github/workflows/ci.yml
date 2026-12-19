@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate -no-color
+
+  dag-import:
+    name: Airflow DAG import (custom Airflow image)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t weather-airflow .
+      - run: |
+          docker run --rm -v "$PWD/weather_dag.py:/opt/airflow/dags/weather_dag.py:ro" weather-airflow \
+            python -c "import sys; sys.path.insert(0, '/opt/airflow/dags'); import weather_dag; print(weather_dag.dag.dag_id, [t.task_id for t in weather_dag.dag.tasks])"
+
+  crawler-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d mongo
+      - run: docker compose run --rm crawler
+      - name: Assert one document was stored
+        run: |
+          count=$(docker compose exec -T mongo mongosh weather --quiet --eval 'db.data.countDocuments()')
+          echo "documents: $count"
+          test "$count" -ge 1
+      - if: always()
+        run: docker compose down -v
