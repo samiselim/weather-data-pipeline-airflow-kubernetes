@@ -8,3 +8,5 @@ terraform.tfstate*
 **/.terraform/*
 *.tfstate
 *.tfstate.*
+__pycache__/
+*.pyc
